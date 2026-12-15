@@ -851,6 +851,27 @@ textarea {
 
 /* ---- 知らせと取り消し ---- */
 
+/* オフラインの知らせ。スクロールしても見えるよう、画面の上に貼り付ける。 */
+.offline-slot {
+  position: sticky;
+  z-index: 20;
+  top: 0;
+}
+
+.offline-slot:empty {
+  display: none;
+}
+
+.offline-notice {
+  margin: 0;
+  padding: 8px 16px;
+  color: var(--warn-ink);
+  background: var(--warn-bg);
+  border-bottom: 1px solid var(--warn-line);
+  font-size: 0.9rem;
+  text-align: center;
+}
+
 .notice-slot:empty,
 .status-line:empty {
   display: none;
