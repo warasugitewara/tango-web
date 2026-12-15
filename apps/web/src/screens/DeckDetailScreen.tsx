@@ -569,7 +569,11 @@ export function DeckDetailScreen() {
       }),
     enabled: deckId !== undefined,
     // ページを送るあいだ前のページを残し、一覧が一瞬消えて跳ねるのを防ぐ。
-    placeholderData: keepPreviousData,
+    // 検索語が変わったときは残さない。前の語の一覧が新しい語の結果に見えてしまう。
+    placeholderData: (previous, previousQuery) =>
+      previousQuery?.queryKey[3] === search
+        ? keepPreviousData(previous)
+        : undefined,
   })
   const total = cards.data?.total ?? 0
   const shown = cards.data?.cards.length ?? 0

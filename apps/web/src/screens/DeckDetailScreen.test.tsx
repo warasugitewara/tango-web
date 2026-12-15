@@ -75,8 +75,17 @@ function renderScreen(
     deck?: DeckFixture | null
     cardCount?: number
     otherDecks?: DeckFixture[]
+    /** 検索の応答を、返した関数を呼ぶまで止める。 */
+    holdSearch?: boolean
   } = {},
 ) {
+  let releaseSearch: () => void = () => {}
+  const searchGate =
+    options.holdSearch === true
+      ? new Promise<void>((resolve) => {
+          releaseSearch = resolve
+        })
+      : Promise.resolve()
   const cards: Array<Record<string, unknown>> = seedCards(
     options.cardCount ?? 0,
   )
@@ -156,6 +165,9 @@ function renderScreen(
       cardListQueries.push(
         q === null ? { limit, offset } : { limit, offset, q },
       )
+      if (q !== null) {
+        await searchGate
+      }
       const from = offset === null ? 0 : Number(offset)
       const size = limit === null ? 50 : Number(limit)
       // 別のデッキへ移ったカードは、この一覧から消える。
@@ -219,6 +231,7 @@ function renderScreen(
   )
 
   return {
+    releaseSearch: () => releaseSearch(),
     deckPatches,
     cardListQueries,
     cardPatches,
@@ -473,6 +486,23 @@ describe('カードの検索', () => {
     expect(
       cardListQueries.filter((query) => query.q !== undefined),
     ).toHaveLength(1)
+  })
+
+  test('検索の結果が届くまで、前の一覧を検索結果のように見せない', async () => {
+    const { releaseSearch } = renderScreen({ cardCount: 3, holdSearch: true })
+    await screen.findByText('3枚中 1〜3枚を表示')
+
+    fireEvent.change(screen.getByLabelText('表か裏の言葉で探す'), {
+      target: { value: '表2' },
+    })
+
+    expect(await screen.findByText('カードを読み込み中…')).toBeTruthy()
+    expect(screen.queryAllByText('表1')).toHaveLength(0)
+    expect(screen.queryByText(/「表2」を含む/)).toBeNull()
+
+    releaseSearch()
+
+    expect(await screen.findByText(/「表2」を含む 1枚中/)).toBeTruthy()
   })
 
   test('一致しなければそう伝え、学習リンクは残す', async () => {
