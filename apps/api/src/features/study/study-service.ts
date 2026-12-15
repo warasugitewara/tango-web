@@ -114,6 +114,8 @@ export type StudyDashboardView = {
   }[]
   /** まだ期限が来ていないカードのうち最も早い期限。無ければnull。 */
   nextDueAt: string | null
+  /** 1枚にかかる時間の目安（ミリ秒）。評価が少ないうちはnull。 */
+  typicalReviewMs: number | null
 }
 
 /** デッキ一覧に添える当日の残り枚数。 */
@@ -271,6 +273,7 @@ export function createStudyService(options: {
           summary.nextDueAt === null
             ? null
             : formatJst(toInstant(summary.nextDueAt)),
+        typicalReviewMs: summary.typicalReviewMs,
       }
     },
 

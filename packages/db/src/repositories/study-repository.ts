@@ -5,6 +5,7 @@ import {
   eq,
   gt,
   inArray,
+  isNotNull,
   isNull,
   lte,
   or,
@@ -125,6 +126,11 @@ export type ProgressSummary = {
   streakDays: number
   /** まだ期限が来ていないカードのうち、最も早い期限。 */
   nextDueAt: Date | null
+  /**
+   * 1枚にかかる時間の目安（ミリ秒）。直近の評価の中央値。
+   * 標本が少ないうちは当てにならないため null。
+   */
+  typicalReviewMs: number | null
 }
 
 export type ProgressInput = {
@@ -203,6 +209,27 @@ const DUE_STATES: readonly FsrsStateValue[] = [
 
 /** 連続学習日をさかのぼる上限。無制限に走査させない。 */
 const STREAK_SCAN_DAYS = 365
+
+/** 所要時間の目安に使う直近の評価の数。 */
+const REVIEW_TIME_SAMPLE = 100
+
+/** これより少ない評価しか無ければ目安を出さない。 */
+const REVIEW_TIME_MIN_SAMPLE = 10
+
+/** 中央値。席を外した1枚のような外れ値に引きずられにくい。 */
+function medianOf(values: readonly number[]): number | null {
+  if (values.length === 0) {
+    return null
+  }
+  const sorted = [...values].sort((left, right) => left - right)
+  const middle = Math.floor(sorted.length / 2)
+  const upper = sorted[middle] ?? 0
+  if (sorted.length % 2 === 1) {
+    return upper
+  }
+  const lower = sorted[middle - 1] ?? upper
+  return Math.round((lower + upper) / 2)
+}
 
 /**
  * 学習日 (`YYYY-MM-DD`) を日数ぶんずらす。
@@ -680,11 +707,29 @@ export function createStudyRepository(db: Database): StudyRepository {
         .orderBy(asc(cardSchedules.dueAt))
         .limit(1)
 
+      const durations = await db
+        .select({ ms: reviewEvents.responseDurationMs })
+        .from(reviewEvents)
+        .where(
+          and(
+            eq(reviewEvents.principalId, input.principalId),
+            eq(reviewEvents.kind, 'review'),
+            isNotNull(reviewEvents.responseDurationMs),
+          ),
+        )
+        .orderBy(desc(reviewEvents.reviewedAt))
+        .limit(REVIEW_TIME_SAMPLE)
+      const samples = durations.flatMap((row) =>
+        row.ms === null ? [] : [row.ms],
+      )
+
       return {
         completedToday: Math.max(reviewsOn(input.learningDay), 0),
         activity,
         streakDays,
         nextDueAt: next?.dueAt ?? null,
+        typicalReviewMs:
+          samples.length < REVIEW_TIME_MIN_SAMPLE ? null : medianOf(samples),
       }
     },
 

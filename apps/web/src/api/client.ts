@@ -71,6 +71,8 @@ export type StudyDashboard = {
   }
   activity: readonly ActivityDay[]
   nextDueAt: string | null
+  /** 1枚にかかる時間の目安（ミリ秒）。評価が少ないうちは null。 */
+  typicalReviewMs: number | null
 }
 
 /** アカウント統合の比較に出す、片方ぶんの規模。 */
@@ -306,6 +308,13 @@ function parseDashboard(value: unknown): StudyDashboard {
     },
     activity: value.activity.map(parseActivityDay),
     nextDueAt,
+    // 目安を返さない古いサーバーでは出さない。
+    typicalReviewMs:
+      typeof value.typicalReviewMs === 'number' &&
+      Number.isFinite(value.typicalReviewMs) &&
+      value.typicalReviewMs > 0
+        ? value.typicalReviewMs
+        : null,
   }
 }
 

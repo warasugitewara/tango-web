@@ -991,6 +991,7 @@ describe('StudyRepository', () => {
       sessionId: string,
       learningDay: string,
       now: Date,
+      responseDurationMs?: number,
     ): Promise<string | null> {
       const card = await repository.nextCard({
         principalId,
@@ -1012,6 +1013,7 @@ describe('StudyRepository', () => {
         idempotencyKey: randomUUID(),
         now,
         learningDay,
+        ...(responseDurationMs === undefined ? {} : { responseDurationMs }),
         apply: (current) => applied(current, now),
       })
 
@@ -1037,6 +1039,31 @@ describe('StudyRepository', () => {
       expect(summary.nextDueAt).toBeNull()
       expect(summary.activity).toHaveLength(DAYS)
       expect(summary.activity.every((day) => day.reviews === 0)).toBe(true)
+    })
+
+    test('1枚の目安は直近の評価にかかった時間の中央値で出す', async () => {
+      const owner = await insertGuestPrincipal()
+      await seedDeck(owner, 11, 11)
+      const sessionId = await startSession(owner)
+      // 席を外した1枚（10分）に引きずられないことも確かめる。
+      const durations = [4_000, 5_000, 5_000, 6_000, 6_000, 6_000]
+      durations.push(7_000, 8_000, 9_000, 10_000, 600_000)
+      for (const ms of durations) {
+        await reviewOne(owner, sessionId, LEARNING_DAY, NOW, ms)
+      }
+
+      expect((await summarize(owner)).typicalReviewMs).toBe(6_000)
+    })
+
+    test('評価が少ないうちは1枚の目安を出さない', async () => {
+      const owner = await insertGuestPrincipal()
+      await seedDeck(owner, 9, 9)
+      const sessionId = await startSession(owner)
+      for (let index = 0; index < 9; index += 1) {
+        await reviewOne(owner, sessionId, LEARNING_DAY, NOW, 5_000)
+      }
+
+      expect((await summarize(owner)).typicalReviewMs).toBeNull()
     })
 
     test('当日に評価した枚数を数える', async () => {
