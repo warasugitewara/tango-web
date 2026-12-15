@@ -16,6 +16,7 @@ export {
 } from './health'
 export {
   type CardContent,
+  type CardListFilter,
   type CardRecord,
   type ContentRepository,
   type CreateDeckInput,

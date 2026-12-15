@@ -177,6 +177,63 @@ describe('StudyRepository', () => {
       ).toBeNull()
     })
 
+    test('一時停止したカードは出題も残り枚数も次回期限も除く', async () => {
+      const owner = await insertGuestPrincipal()
+      const { deckId, cardIds } = await seedDeck(owner, 2)
+      const [dueCardId, newCardId] = cardIds
+      if (dueCardId === undefined || newCardId === undefined) {
+        throw new Error('カードを作れませんでした。')
+      }
+      await handle.db.insert(schema.cardSchedules).values({
+        cardId: dueCardId,
+        dueAt: new Date(NOW.getTime() - 60_000),
+        stability: 1,
+        difficulty: 5,
+        state: 'review',
+        schedulerVersion: SCHEDULER_VERSION,
+        requestRetention: 0.9,
+      })
+      await content.setCardStatus(owner, dueCardId, 'suspended', NOW)
+      await content.setCardStatus(owner, newCardId, 'suspended', NOW)
+      const sessionId = await startSession(owner)
+
+      expect(
+        await repository.nextCard({
+          principalId: owner,
+          sessionId,
+          now: NOW,
+          learningDay: LEARNING_DAY,
+          initialSchedule: INITIAL_SEED,
+        }),
+      ).toBeNull()
+      expect(
+        await repository.countRemaining({
+          principalId: owner,
+          sessionId,
+          now: NOW,
+          learningDay: LEARNING_DAY,
+        }),
+      ).toEqual({ review: 0, learning: 0, new: 0 })
+      const [queue] = await repository.countDeckQueues({
+        principalId: owner,
+        now: NOW,
+        learningDay: LEARNING_DAY,
+      })
+      expect(queue).toEqual({ deckId, review: 0, learning: 0, new: 0 })
+
+      // 再開すれば元の予定のまま戻る。
+      await content.setCardStatus(owner, dueCardId, 'active', NOW)
+      const resumed = await repository.nextCard({
+        principalId: owner,
+        sessionId,
+        now: NOW,
+        learningDay: LEARNING_DAY,
+        initialSchedule: INITIAL_SEED,
+      })
+      expect(resumed?.cardId).toBe(dueCardId)
+      expect(resumed?.schedule.state).toBe('review')
+    })
+
     test('選択デッキ以外のカードは出題されない', async () => {
       const owner = await insertGuestPrincipal()
       const selected = await seedDeck(owner, 1)

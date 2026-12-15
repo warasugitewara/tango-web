@@ -40,7 +40,22 @@ export const importRequestSchema = z
   })
   .strict()
 
+/** カードの状態。一時停止したカードは出題も残り枚数の集計も外れる。 */
+export const CARD_STATUS_VALUES = ['active', 'suspended'] as const
+
+/** カード一覧の検索語の上限。表と裏の部分一致に使う。 */
+export const MAX_CARD_SEARCH_LENGTH = 100
+
+export const cardMoveSchema = z.object({ deckId: z.uuidv7() }).strict()
+
+export const cardStatusUpdateSchema = z
+  .object({ status: z.enum(CARD_STATUS_VALUES) })
+  .strict()
+
 export type DeckCreateInput = z.infer<typeof deckCreateSchema>
 export type DeckUpdateInput = z.infer<typeof deckUpdateSchema>
 export type CardContentInput = z.infer<typeof cardContentSchema>
 export type ImportRequest = z.infer<typeof importRequestSchema>
+export type CardStatusValue = (typeof CARD_STATUS_VALUES)[number]
+export type CardMoveInput = z.infer<typeof cardMoveSchema>
+export type CardStatusUpdateInput = z.infer<typeof cardStatusUpdateSchema>

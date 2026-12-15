@@ -62,6 +62,7 @@ function createRepository(): ContentRepository {
         front: input.front,
         back: input.back,
         contentHash: 'a'.repeat(64),
+        status: 'active',
         createdAt: now,
         updatedAt: now,
       }
@@ -71,6 +72,12 @@ function createRepository(): ContentRepository {
     },
     async trashCard() {
       return false
+    },
+    async moveCard() {
+      return null
+    },
+    async setCardStatus() {
+      return null
     },
     async createCards() {
       return 0
@@ -203,6 +210,7 @@ describe('content routes', () => {
             front: '表',
             back: '裏',
             contentHash: 'a'.repeat(64),
+            status: 'active',
             createdAt: new Date('2026-08-21T03:00:00Z'),
             updatedAt: new Date('2026-08-21T03:00:00Z'),
           },
@@ -221,6 +229,128 @@ describe('content routes', () => {
     expect(response.status).toBe(200)
     expect(await response.json()).toMatchObject({ total: 120 })
     expect(listed).toEqual([{ limit: 50, offset: 50 }])
+  })
+
+  test('検索語を前後の空白を除いて一覧と総数の両方へ渡す', async () => {
+    const filters: unknown[] = []
+    const harness = createHarness({
+      ...createRepository(),
+      async listCards(_principalId, _deckId, _limit, _offset, filter) {
+        filters.push(filter)
+        return []
+      },
+      async countCards(_principalId, _deckId, filter) {
+        filters.push(filter)
+        return 0
+      },
+    })
+
+    const response = await harness.request(
+      `/api/decks/${uuidv7()}/cards?q=${encodeURIComponent('  apple ')}`,
+      { headers: guestHeaders() },
+    )
+
+    expect(response.status).toBe(200)
+    expect(filters).toEqual([{ query: 'apple' }, { query: 'apple' }])
+  })
+
+  test('長すぎる検索語は400を返す', async () => {
+    const response = await createHarness().request(
+      `/api/decks/${uuidv7()}/cards?q=${'あ'.repeat(101)}`,
+      { headers: guestHeaders() },
+    )
+
+    expect(response.status).toBe(400)
+  })
+
+  test('カードを別のデッキへ移す', async () => {
+    const cardId = uuidv7()
+    const targetDeckId = uuidv7()
+    const calls: Array<{ cardId: string; deckId: string }> = []
+    const harness = createHarness({
+      ...createRepository(),
+      async moveCard(_principalId, requestedCardId, deckId, now) {
+        calls.push({ cardId: requestedCardId, deckId })
+        return {
+          id: requestedCardId,
+          deckId,
+          front: '表',
+          back: '裏',
+          contentHash: 'a'.repeat(64),
+          status: 'active',
+          createdAt: now,
+          updatedAt: now,
+        }
+      },
+    })
+
+    const response = await harness.request(`/api/cards/${cardId}/deck`, {
+      method: 'PATCH',
+      headers: { ...guestHeaders(), 'content-type': 'application/json' },
+      body: JSON.stringify({ deckId: targetDeckId }),
+    })
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({
+      card: { id: cardId, deckId: targetDeckId },
+    })
+    expect(calls).toEqual([{ cardId, deckId: targetDeckId }])
+  })
+
+  test('移せないカードやデッキは404を返す', async () => {
+    const response = await createHarness().request(
+      `/api/cards/${uuidv7()}/deck`,
+      {
+        method: 'PATCH',
+        headers: { ...guestHeaders(), 'content-type': 'application/json' },
+        body: JSON.stringify({ deckId: uuidv7() }),
+      },
+    )
+
+    expect(response.status).toBe(404)
+  })
+
+  test('カードを一時停止して状態を返す', async () => {
+    const cardId = uuidv7()
+    const harness = createHarness({
+      ...createRepository(),
+      async setCardStatus(_principalId, requestedCardId, status, now) {
+        return {
+          id: requestedCardId,
+          deckId: uuidv7(),
+          front: '表',
+          back: '裏',
+          contentHash: 'a'.repeat(64),
+          status,
+          createdAt: now,
+          updatedAt: now,
+        }
+      },
+    })
+
+    const response = await harness.request(`/api/cards/${cardId}/status`, {
+      method: 'PATCH',
+      headers: { ...guestHeaders(), 'content-type': 'application/json' },
+      body: JSON.stringify({ status: 'suspended' }),
+    })
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({
+      card: { id: cardId, status: 'suspended' },
+    })
+  })
+
+  test('知らない状態は400を返す', async () => {
+    const response = await createHarness().request(
+      `/api/cards/${uuidv7()}/status`,
+      {
+        method: 'PATCH',
+        headers: { ...guestHeaders(), 'content-type': 'application/json' },
+        body: JSON.stringify({ status: 'deleted' }),
+      },
+    )
+
+    expect(response.status).toBe(400)
   })
 
   test('20000文字を超える本文は400を返す', async () => {
@@ -506,6 +636,7 @@ describe('書き出し', () => {
             front: '表1',
             back: '裏1',
             contentHash: 'a'.repeat(64),
+            status: 'active',
             createdAt: new Date('2026-08-21T03:00:00Z'),
             updatedAt: new Date('2026-08-21T03:00:00Z'),
           },
@@ -515,6 +646,7 @@ describe('書き出し', () => {
             front: '表2',
             back: '裏2',
             contentHash: 'b'.repeat(64),
+            status: 'active',
             createdAt: new Date('2026-08-21T03:00:00Z'),
             updatedAt: new Date('2026-08-21T03:00:00Z'),
           },

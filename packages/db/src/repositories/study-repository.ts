@@ -425,6 +425,7 @@ export function createStudyRepository(db: Database): StudyRepository {
           and(
             inArray(cards.deckId, [...scope]),
             isNull(cards.trashedAt),
+            eq(cards.status, 'active'),
             inArray(cardSchedules.state, [...DUE_STATES]),
             lte(cardSchedules.dueAt, input.now),
           ),
@@ -461,6 +462,7 @@ export function createStudyRepository(db: Database): StudyRepository {
           and(
             inArray(cards.deckId, [...acceptingDecks]),
             isNull(cards.trashedAt),
+            eq(cards.status, 'active'),
             eq(cardSchedules.state, 'new'),
           ),
         )
@@ -498,6 +500,7 @@ export function createStudyRepository(db: Database): StudyRepository {
           and(
             inArray(cards.deckId, [...scope]),
             isNull(cards.trashedAt),
+            eq(cards.status, 'active'),
             // 生SQLへDateを埋めると型変換を通らないため、演算子で組む。
             or(
               eq(cardSchedules.state, 'new'),
@@ -518,6 +521,7 @@ export function createStudyRepository(db: Database): StudyRepository {
           and(
             inArray(cards.deckId, [...scope]),
             isNull(cards.trashedAt),
+            eq(cards.status, 'active'),
             isNull(cardSchedules.cardId),
           ),
         )
@@ -564,6 +568,7 @@ export function createStudyRepository(db: Database): StudyRepository {
           and(
             inArray(cards.deckId, deckIds),
             isNull(cards.trashedAt),
+            eq(cards.status, 'active'),
             or(
               eq(cardSchedules.state, 'new'),
               lte(cardSchedules.dueAt, input.now),
@@ -581,6 +586,7 @@ export function createStudyRepository(db: Database): StudyRepository {
           and(
             inArray(cards.deckId, deckIds),
             isNull(cards.trashedAt),
+            eq(cards.status, 'active'),
             isNull(cardSchedules.cardId),
           ),
         )
@@ -667,6 +673,7 @@ export function createStudyRepository(db: Database): StudyRepository {
             eq(decks.principalId, input.principalId),
             isNull(decks.trashedAt),
             isNull(cards.trashedAt),
+            eq(cards.status, 'active'),
             gt(cardSchedules.dueAt, input.now),
           ),
         )
