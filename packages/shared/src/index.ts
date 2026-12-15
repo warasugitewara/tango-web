@@ -1,8 +1,8 @@
 export {
-  ACCOUNT_DELETE_CONFIRMATION,
   type AccountDeleteInput,
   accountDeleteSchema,
 } from './contracts/account'
+export { ACCOUNT_DELETE_CONFIRMATION } from './contracts/account-confirmation'
 export type { Actor, ServiceContext } from './contracts/actor'
 export {
   type CardContentInput,
