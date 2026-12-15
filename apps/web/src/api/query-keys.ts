@@ -14,8 +14,8 @@ export const queryKeys = {
   trash: ['trash'],
   /** 先頭2要素で前方一致させると、そのデッキの全ページをまとめて捨てられる。 */
   cards: (deckId: string) => ['cards', deckId] as const,
-  cardPage: (deckId: string, offset: number) =>
-    ['cards', deckId, offset] as const,
+  cardPage: (deckId: string, offset: number, search = '') =>
+    ['cards', deckId, offset, search] as const,
   studySession: (deckId: string | null) =>
     ['study-session', deckId ?? 'all'] as const,
   mergePreview: ['merge-preview'],

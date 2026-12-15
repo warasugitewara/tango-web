@@ -1,5 +1,6 @@
 import type {
   CardContentInput,
+  CardStatusValue,
   DeckCreateInput,
   DeckUpdateInput,
   ImportRequest,
@@ -38,6 +39,8 @@ export type CardRecord = {
   front: string
   back: string
   contentHash: string
+  /** suspended は一時停止中。出題と残り枚数から外れる。 */
+  status: CardStatusValue
   createdAt: string
   updatedAt: string
 }
@@ -369,6 +372,8 @@ function parseCard(value: unknown): CardRecord {
     front: requiredString(value, 'front'),
     back: requiredString(value, 'back'),
     contentHash: requiredString(value, 'contentHash'),
+    // 状態を返さない古いサーバーでは、すべて出題中として扱う。
+    status: value.status === 'suspended' ? 'suspended' : 'active',
     createdAt: requiredString(value, 'createdAt'),
     updatedAt: requiredString(value, 'updatedAt'),
   }
@@ -778,12 +783,16 @@ export const apiClient = {
   },
   async listCards(
     deckId: string,
-    page: { limit: number; offset: number },
+    page: { limit: number; offset: number; query?: string },
   ): Promise<CardPage> {
     const query = new URLSearchParams({
       limit: String(page.limit),
       offset: String(page.offset),
     })
+    const search = page.query?.trim() ?? ''
+    if (search !== '') {
+      query.set('q', search)
+    }
     const body = await request(`/api/decks/${deckId}/cards?${query.toString()}`)
     if (
       !isRecord(body) ||
@@ -817,6 +826,32 @@ export const apiClient = {
     })
     if (!isRecord(body)) {
       throw new ApiClientError('INVALID_RESPONSE', 'カードを更新できません。')
+    }
+    return parseCard(body.card)
+  },
+  async moveCard(cardId: string, deckId: string): Promise<CardRecord> {
+    const body = await request(`/api/cards/${cardId}/deck`, {
+      method: 'PATCH',
+      body: JSON.stringify({ deckId }),
+    })
+    if (!isRecord(body)) {
+      throw new ApiClientError('INVALID_RESPONSE', 'カードを移せません。')
+    }
+    return parseCard(body.card)
+  },
+  async setCardStatus(
+    cardId: string,
+    status: CardStatusValue,
+  ): Promise<CardRecord> {
+    const body = await request(`/api/cards/${cardId}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
+    })
+    if (!isRecord(body)) {
+      throw new ApiClientError(
+        'INVALID_RESPONSE',
+        'カードの状態を変えられません。',
+      )
     }
     return parseCard(body.card)
   },
