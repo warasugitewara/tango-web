@@ -1,7 +1,7 @@
 # バックアップを restic へ移す計画（2026-12-17 時点・未着手）
 
 計画だけを書く。`backup.sh` / `offsite.sh` / systemd の変更はまだしていない。
-未決事項（末尾）が決まってから実装する。
+未決事項（末尾）が決まってから実装する。決まったもの: パスワードの控え（2026-12-17、3 章）。
 
 ## 1. 現状（リポジトリの記述から）
 
@@ -90,13 +90,57 @@ export RESTIC_PASSWORD_FILE=/etc/tango/backup/restic-password   # 600
   LXC から過去の世代を消せなくなるのが利点。置き場所が自宅だけになるので、Drive を別に残すかとの兼ね合いになる。
   **どちらにするかは未決。**
 
+### パスワードの控え（2026-12-17 決定）
+
+本人の決定: **パスワードの控えも Google Drive に置き、LXC が丸ごと消えても Drive だけで戻せる形にする。**
+
+- 置き場所はリポジトリ（`tango-restic`）とは**別のフォルダ**にする（例: `tango-restic-key/restic-password`）。
+- 控えは Drive の Web 画面から手で上げる。`drive.file` スコープの rclone は、Web 画面から上げたファイルを見られない
+  （rclone のドキュメントの記述）。なので LXC のトークンでは控えを消せない。
+  LXC にはもともとパスワードがあるので、読まれる・読まれないの差はない。
+- **承知のうえで受け入れること:** Google アカウント（二要素認証あり）が唯一の鍵になる。
+  アカウントが破られると、リポジトリとパスワードが両方そろい、**全世代が読める**。
+  逆に Google アカウントに入れなくなると、バックアップも控えも失う。
+  二要素認証のバックアップコードは Google の外に置いておく。
+
+### Drive だけで戻す手順（LXC が丸ごと無いとき）
+
+新しい LXC（または手元の PC）で、Google アカウントだけを使って戻す。
+
+1. restic と rclone を入れる。
+2. `rclone config` で読み取り専用のリモートを作る。名前は `tango-restore`、スコープは `drive.readonly`
+   （全ファイルを読めるが、書き込みも削除もできない）。`drive.file` だと Web から上げた控えが見えない。
+   ブラウザの無いマシンでは「Use web browser to automatically authenticate」に `n` と答え、
+   表示された `rclone authorize ...` の 1 行をブラウザのある PC で実行し、出たトークンを `config_token>` に貼る。
+3. パスワードを取ってくる。
+
+   ```sh
+   install -d -m 700 /root/restore
+   rclone copy tango-restore:tango-restic-key/restic-password /root/restore/
+   chmod 600 /root/restore/restic-password
+   ```
+
+4. リポジトリを開いて戻す。
+
+   ```sh
+   export RESTIC_REPOSITORY=rclone:tango-restore:tango-restic
+   export RESTIC_PASSWORD_FILE=/root/restore/restic-password
+   restic snapshots
+   restic dump latest tango.dump > ./x.dump
+   ./restore.sh ./x.dump
+   ```
+
+5. 新しい LXC でバックアップを続けるときは、書き込み用のリモート（`drive.file`）を作り直し、
+   そのリモートで `restic snapshots` が開けることを確かめてから timer を有効にする。
+
 ## 4. 失うもの（トレードオフ）
 
 | | 今（age） | restic |
 | --- | --- | --- |
 | LXC が乗っ取られたとき、過去の世代を**読まれる** | 読めない（LXC には公開鍵だけ） | 読める（パスワードが LXC にある） |
 | 過去の世代を**消される** | 消せる（Drive のトークンが LXC にある） | 消せる（同じ） |
-| 鍵を失ったとき | 秘密鍵が無いと全滅 | パスワードが無いと全滅 |
+| 鍵を失ったとき | 秘密鍵が無いと全滅 | パスワードが無いと全滅（控えは Drive にある） |
+| Google アカウントが破られたとき | 秘密鍵が別の場所なら読めない | 控えが Drive にあるので全世代が読める（承知のうえ） |
 
 - 読まれる点: 本番 DB がもともと同じ LXC にあるので、乗っ取られた時点で今のデータは読まれる。
   増えるのは「すでに消したデータを過去の世代から読まれる」ぶんで、差は小さいと見る。
@@ -112,11 +156,13 @@ export RESTIC_PASSWORD_FILE=/etc/tango/backup/restic-password   # 600
 ## 5. 移行の手順（骨子）
 
 1. 本番の現状を確かめる（timer が動いているか、`last-offsite` の日時、Drive の `tango-backups` の中身）。
-2. LXC に restic を入れ、パスワードを作る。**パスワードの控えを LXC の外に置く**（未決事項）。
+2. LXC に restic を入れ、パスワードを作る。控えを Drive の別フォルダ（`tango-restic-key/`）に Web 画面から上げる。
 3. `restic init`（`rclone:tango-drive:tango-restic`）。
 4. `backup.sh` に restic へ送る処理を足す。`offsite.sh`（age）は止めずに並行で回す。
 5. 初回のスナップショットで、**別データベースへの復元**を通す（`restic dump` → `restore.sh`）。
    行数を本番と突き合わせ、`production-hardening.md` の記録に所要時間と結果を書く。
+   **あわせて「Drive だけで戻す手順」（3 章）を実際に一度通す。** LXC の外のマシンで、
+   Google アカウントへのログインから `restic dump` → 別 DB への復元までを、LXC の中のものを何も使わずにやる。
 6. 並行運用（期間は未決事項）。毎日 restic 側にスナップショットが増えていること、Kuma の ping が続いていることを見る。
 7. 切り替え: `offsite.sh` を systemd から外す。Kuma の push は `notify-backup.sh` のまま
    （`ExecStartPost` なので、restic が失敗した日は ping が止まる）。`last-offsite` を restic 成功時に書くよう移す。
@@ -128,16 +174,21 @@ export RESTIC_PASSWORD_FILE=/etc/tango/backup/restic-password   # 600
 
 - restic のスナップショットから別 DB への復元が成功し、行数が一致した。
 - 並行運用の期間、restic 側が毎日増え、失敗した日は Kuma が検知できた。
-- restic のパスワードの控えが LXC の外にあり、そこから `restic snapshots` が開けることを確かめた。
+- LXC の外のマシンで、Drive から取った控えのパスワードだけを使って `restic snapshots` を開き、別 DB への復元まで通した。
 
 ## 6. 未決事項
 
 - **送り先**: Drive に直接（rclone）か、自宅の rest-server（`--append-only`）か、両方か。
-- **パスワードの保管場所**: LXC の外の控えをどこに置くか（今の age 秘密鍵と同じ場所でよいか）。
 - **並行運用の日数**: 2 週間を目安にするか。
 - 移行後も手元の dump（`/var/backups/tango`）を残すか。残すなら restic のローカルリポジトリにするか、今の dump のままか。
+
+決まったこと:
+
+- ~~パスワードの保管場所~~ → Google Drive の別フォルダに置く（2026-12-17、本人）。3 章を参照。
 
 ## 参考
 
 - restic の `--stdin-from-command`: https://restic.readthedocs.io/en/stable/040_backup.html （2026-12 時点の stable は 0.20.0）
 - rclone 経由のリポジトリ: https://restic.readthedocs.io/en/stable/030_preparing_a_new_repo.html
+- rclone の Drive のスコープ（`drive.file` は Web から上げたファイルを見られない）: https://rclone.org/drive/
+- ブラウザの無いマシンでの rclone の認証: https://rclone.org/remote_setup/
