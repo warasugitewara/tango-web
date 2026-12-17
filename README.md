@@ -190,6 +190,8 @@ BACKUP_DIR=/var/backups/tango sh backup.sh --predeploy
 
 バックアップ先は別ディスクまたはProxmox Backup Serverでも複製する。プレリリースではPITRを提供しないため、最後のdump以降の更新は復元できない。
 
+restic へ移す計画（未着手）は `docs/todo/backup-restic-migration.md` にある。
+
 ### 4. 復元を試す
 
 取れているだけのバックアップは、戻せる保証が無い。`restore.sh` は既定で
