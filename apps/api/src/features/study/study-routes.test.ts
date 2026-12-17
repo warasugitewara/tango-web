@@ -106,6 +106,7 @@ function createRepository(
         activity: [],
         streakDays: 0,
         nextDueAt: null,
+        typicalReviewMs: null,
       }
     },
     async submitReview(input) {
@@ -384,6 +385,7 @@ describe('POST /api/study/reviews/undo', () => {
             activity: ACTIVITY,
             streakDays: 3,
             nextDueAt,
+            typicalReviewMs: 8_000,
           }
         },
       }
@@ -409,6 +411,7 @@ describe('POST /api/study/reviews/undo', () => {
         completedToday: 5,
         streakDays: 3,
         activity: ACTIVITY,
+        typicalReviewMs: 8_000,
       })
     })
 

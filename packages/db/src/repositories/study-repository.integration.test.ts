@@ -177,6 +177,63 @@ describe('StudyRepository', () => {
       ).toBeNull()
     })
 
+    test('一時停止したカードは出題も残り枚数も次回期限も除く', async () => {
+      const owner = await insertGuestPrincipal()
+      const { deckId, cardIds } = await seedDeck(owner, 2)
+      const [dueCardId, newCardId] = cardIds
+      if (dueCardId === undefined || newCardId === undefined) {
+        throw new Error('カードを作れませんでした。')
+      }
+      await handle.db.insert(schema.cardSchedules).values({
+        cardId: dueCardId,
+        dueAt: new Date(NOW.getTime() - 60_000),
+        stability: 1,
+        difficulty: 5,
+        state: 'review',
+        schedulerVersion: SCHEDULER_VERSION,
+        requestRetention: 0.9,
+      })
+      await content.setCardStatus(owner, dueCardId, 'suspended', NOW)
+      await content.setCardStatus(owner, newCardId, 'suspended', NOW)
+      const sessionId = await startSession(owner)
+
+      expect(
+        await repository.nextCard({
+          principalId: owner,
+          sessionId,
+          now: NOW,
+          learningDay: LEARNING_DAY,
+          initialSchedule: INITIAL_SEED,
+        }),
+      ).toBeNull()
+      expect(
+        await repository.countRemaining({
+          principalId: owner,
+          sessionId,
+          now: NOW,
+          learningDay: LEARNING_DAY,
+        }),
+      ).toEqual({ review: 0, learning: 0, new: 0 })
+      const [queue] = await repository.countDeckQueues({
+        principalId: owner,
+        now: NOW,
+        learningDay: LEARNING_DAY,
+      })
+      expect(queue).toEqual({ deckId, review: 0, learning: 0, new: 0 })
+
+      // 再開すれば元の予定のまま戻る。
+      await content.setCardStatus(owner, dueCardId, 'active', NOW)
+      const resumed = await repository.nextCard({
+        principalId: owner,
+        sessionId,
+        now: NOW,
+        learningDay: LEARNING_DAY,
+        initialSchedule: INITIAL_SEED,
+      })
+      expect(resumed?.cardId).toBe(dueCardId)
+      expect(resumed?.schedule.state).toBe('review')
+    })
+
     test('選択デッキ以外のカードは出題されない', async () => {
       const owner = await insertGuestPrincipal()
       const selected = await seedDeck(owner, 1)
@@ -934,6 +991,7 @@ describe('StudyRepository', () => {
       sessionId: string,
       learningDay: string,
       now: Date,
+      responseDurationMs?: number,
     ): Promise<string | null> {
       const card = await repository.nextCard({
         principalId,
@@ -955,6 +1013,7 @@ describe('StudyRepository', () => {
         idempotencyKey: randomUUID(),
         now,
         learningDay,
+        ...(responseDurationMs === undefined ? {} : { responseDurationMs }),
         apply: (current) => applied(current, now),
       })
 
@@ -980,6 +1039,31 @@ describe('StudyRepository', () => {
       expect(summary.nextDueAt).toBeNull()
       expect(summary.activity).toHaveLength(DAYS)
       expect(summary.activity.every((day) => day.reviews === 0)).toBe(true)
+    })
+
+    test('1枚の目安は直近の評価にかかった時間の中央値で出す', async () => {
+      const owner = await insertGuestPrincipal()
+      await seedDeck(owner, 11, 11)
+      const sessionId = await startSession(owner)
+      // 席を外した1枚（10分）に引きずられないことも確かめる。
+      const durations = [4_000, 5_000, 5_000, 6_000, 6_000, 6_000]
+      durations.push(7_000, 8_000, 9_000, 10_000, 600_000)
+      for (const ms of durations) {
+        await reviewOne(owner, sessionId, LEARNING_DAY, NOW, ms)
+      }
+
+      expect((await summarize(owner)).typicalReviewMs).toBe(6_000)
+    })
+
+    test('評価が少ないうちは1枚の目安を出さない', async () => {
+      const owner = await insertGuestPrincipal()
+      await seedDeck(owner, 9, 9)
+      const sessionId = await startSession(owner)
+      for (let index = 0; index < 9; index += 1) {
+        await reviewOne(owner, sessionId, LEARNING_DAY, NOW, 5_000)
+      }
+
+      expect((await summarize(owner)).typicalReviewMs).toBeNull()
     })
 
     test('当日に評価した枚数を数える', async () => {

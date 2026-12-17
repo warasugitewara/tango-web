@@ -181,3 +181,88 @@ describe('デッキの更新', () => {
     expect(mutation?.headers.get('x-tango-csrf')).toBe('token-1')
   })
 })
+
+describe('サーバーへ届かないとき', () => {
+  test('通信できなければ日本語の文と NETWORK_ERROR を返す', async () => {
+    vi.stubGlobal('fetch', async (): Promise<Response> => {
+      throw new TypeError('Failed to fetch')
+    })
+    const apiClient = await loadClient()
+
+    const error = await apiClient.listDecks().catch((cause: unknown) => cause)
+
+    expect(error).toMatchObject({
+      name: 'ApiClientError',
+      code: 'NETWORK_ERROR',
+      message: expect.stringContaining('接続できませんでした'),
+    })
+  })
+
+  test('変更要求でトークンを取りに行けないときも同じ扱いにする', async () => {
+    vi.stubGlobal('fetch', async (): Promise<Response> => {
+      throw new TypeError('Failed to fetch')
+    })
+    const apiClient = await loadClient()
+
+    await expect(apiClient.signOut()).rejects.toMatchObject({
+      code: 'NETWORK_ERROR',
+    })
+  })
+
+  test('JSONでないエラー応答（中継の502など）は一時的な停止として伝える', async () => {
+    // 自宅サーバーが止まると、手前の中継がHTMLのエラーページを返す。
+    vi.stubGlobal(
+      'fetch',
+      async (): Promise<Response> =>
+        new Response('<!doctype html><title>Bad gateway</title>', {
+          status: 502,
+          headers: { 'content-type': 'text/html' },
+        }),
+    )
+    const apiClient = await loadClient()
+
+    const error = await apiClient.listDecks().catch((cause: unknown) => cause)
+
+    expect(error).toMatchObject({
+      code: 'SERVER_UNAVAILABLE',
+      message: expect.stringContaining('一時的に応答していません'),
+    })
+    // 解析器の英語のメッセージを画面へ出さない。
+    expect(String((error as Error).message)).not.toMatch(/Unexpected token/)
+  })
+
+  test('成功の応答がJSONでなければ INVALID_RESPONSE にする', async () => {
+    vi.stubGlobal(
+      'fetch',
+      async (): Promise<Response> =>
+        new Response('<!doctype html>', {
+          status: 200,
+          headers: { 'content-type': 'text/html' },
+        }),
+    )
+    const apiClient = await loadClient()
+
+    await expect(apiClient.listDecks()).rejects.toMatchObject({
+      code: 'INVALID_RESPONSE',
+    })
+  })
+
+  test('JSONのエラー応答はこれまでどおりサーバーの文を使う', async () => {
+    vi.stubGlobal(
+      'fetch',
+      async (): Promise<Response> =>
+        new Response(
+          JSON.stringify({
+            error: { code: 'NOT_FOUND', message: '見つかりません。' },
+          }),
+          { status: 404, headers: { 'content-type': 'application/json' } },
+        ),
+    )
+    const apiClient = await loadClient()
+
+    await expect(apiClient.listDecks()).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+      message: '見つかりません。',
+    })
+  })
+})

@@ -71,6 +71,25 @@ export type AppDependencies = {
   spaRoot?: string
 }
 
+/**
+ * Viteが `assets/` へ出すファイルは名前に内容のハッシュを含む。
+ * 中身が変われば名前も変わるため、ブラウザとCDNに1年持たせてよい。
+ */
+const HASHED_ASSET_PREFIX = '/assets/'
+const IMMUTABLE_CACHE = 'public, max-age=31536000, immutable'
+
+/**
+ * index.html は毎回確かめさせる。古いものを持ち続けると、
+ * デプロイで消えたチャンクを読みに行って画面が出なくなる。
+ */
+const REVALIDATE_CACHE = 'no-cache'
+
+/** 最後の区切りに `.` を含むパス。画面のURLには拡張子が無い。 */
+function looksLikeFile(path: string): boolean {
+  const lastSegment = path.slice(path.lastIndexOf('/') + 1)
+  return lastSegment.includes('.')
+}
+
 function spaStatic(root: string, path?: string) {
   return serveStatic<AppEnv>({
     root,
@@ -89,6 +108,14 @@ function spaStatic(root: string, path?: string) {
       } catch {
         return false
       }
+    },
+    onFound(_filePath, context) {
+      const hashed =
+        path === undefined && context.req.path.startsWith(HASHED_ASSET_PREFIX)
+      context.header(
+        'Cache-Control',
+        hashed ? IMMUTABLE_CACHE : REVALIDATE_CACHE,
+      )
     },
   })
 }
@@ -238,6 +265,15 @@ export function createApp(deps: AppDependencies) {
   // 既存ルートの後ろに置き、GETの画面遷移だけをSPAへフォールバックする。
   if (deps.spaRoot !== undefined) {
     app.get('*', spaStatic(deps.spaRoot))
+    // 無いファイルへ index.html を返すと、200 の HTML を JS として読み込んで失敗し、
+    // 原因が分かりにくい。CDN も拡張子で判断して HTML をその名前で覚えてしまう。
+    // 404 は覚えさせない。ロールバックで同じ名前のファイルが戻ることがあるため。
+    app.get('*', (context, next) => {
+      if (!looksLikeFile(context.req.path)) {
+        return next()
+      }
+      return context.text('Not Found', 404, { 'Cache-Control': 'no-store' })
+    })
     app.get('*', spaStatic(deps.spaRoot, 'index.html'))
   }
 

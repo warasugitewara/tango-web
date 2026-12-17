@@ -71,8 +71,21 @@ function seedCards(total: number): Array<Record<string, unknown>> {
 }
 
 function renderScreen(
-  options: { deck?: DeckFixture | null; cardCount?: number } = {},
+  options: {
+    deck?: DeckFixture | null
+    cardCount?: number
+    otherDecks?: DeckFixture[]
+    /** 検索の応答を、返した関数を呼ぶまで止める。 */
+    holdSearch?: boolean
+  } = {},
 ) {
+  let releaseSearch: () => void = () => {}
+  const searchGate =
+    options.holdSearch === true
+      ? new Promise<void>((resolve) => {
+          releaseSearch = resolve
+        })
+      : Promise.resolve()
   const cards: Array<Record<string, unknown>> = seedCards(
     options.cardCount ?? 0,
   )
@@ -82,7 +95,10 @@ function renderScreen(
   const cardListQueries: Array<{
     limit: string | null
     offset: string | null
+    q?: string
   }> = []
+  const cardPatches: Array<{ path: string; body: unknown }> = []
+  const otherDecks = options.otherDecks ?? []
   let deck: DeckFixture | null =
     options.deck === undefined ? DEFAULT_DECK : options.deck
   const fetchStub = async (
@@ -110,7 +126,9 @@ function renderScreen(
       })
     }
     if (path === '/api/decks') {
-      return Response.json({ decks: deck === null ? [] : [deck] })
+      return Response.json({
+        decks: deck === null ? otherDecks : [deck, ...otherDecks],
+      })
     }
     if (init?.method === 'PATCH' && path === `/api/decks/${DECK_ID}`) {
       const body: unknown = JSON.parse(
@@ -122,15 +140,48 @@ function renderScreen(
       }
       return Response.json({ deck })
     }
+    if (init?.method === 'PATCH' && path.startsWith('/api/cards/')) {
+      const body: unknown = JSON.parse(
+        typeof init.body === 'string' ? init.body : '{}',
+      )
+      cardPatches.push({ path, body })
+      const cardId = path.split('/')[3]
+      const index = cards.findIndex((card) => card.id === cardId)
+      const current = cards[index]
+      if (current === undefined || typeof body !== 'object' || body === null) {
+        return Response.json(
+          { error: { code: 'NOT_FOUND', message: '見つかりません。' } },
+          { status: 404 },
+        )
+      }
+      const updated = { ...current, ...body }
+      cards[index] = updated
+      return Response.json({ card: updated })
+    }
     if (init?.method === undefined && path.endsWith('/cards')) {
       const limit = url.searchParams.get('limit')
       const offset = url.searchParams.get('offset')
-      cardListQueries.push({ limit, offset })
+      const q = url.searchParams.get('q')
+      cardListQueries.push(
+        q === null ? { limit, offset } : { limit, offset, q },
+      )
+      if (q !== null) {
+        await searchGate
+      }
       const from = offset === null ? 0 : Number(offset)
       const size = limit === null ? 50 : Number(limit)
+      // 別のデッキへ移ったカードは、この一覧から消える。
+      const inDeck = cards.filter((card) => card.deckId === DECK_ID)
+      const matched =
+        q === null
+          ? inDeck
+          : inDeck.filter(
+              (card) =>
+                String(card.front).includes(q) || String(card.back).includes(q),
+            )
       return Response.json({
-        cards: cards.slice(from, from + size),
-        total: cards.length,
+        cards: matched.slice(from, from + size),
+        total: matched.length,
         limit: size,
         offset: from,
       })
@@ -179,7 +230,14 @@ function renderScreen(
     </MemoryRouter>,
   )
 
-  return { deckPatches, cardListQueries, requestedPaths, importBodies }
+  return {
+    releaseSearch: () => releaseSearch(),
+    deckPatches,
+    cardListQueries,
+    cardPatches,
+    requestedPaths,
+    importBodies,
+  }
 }
 
 describe('DeckDetailScreen', () => {
@@ -405,6 +463,172 @@ describe('デッキの設定', () => {
 
     const save = screen.getByRole('button', { name: '設定を保存' })
     expect(save.hasAttribute('disabled')).toBe(true)
+  })
+})
+
+describe('カードの検索', () => {
+  test('打ち終えると表か裏に含む語で絞り込み、件数を出す', async () => {
+    const { cardListQueries } = renderScreen({ cardCount: 12 })
+    await screen.findByText('12枚中 1〜12枚を表示')
+
+    fireEvent.change(screen.getByLabelText('表か裏の言葉で探す'), {
+      target: { value: ' 表1 ' },
+    })
+
+    // 表1・表10・表11・表12 の4枚が一致する。
+    expect(await screen.findByText(/「表1」を含む 4枚中/)).toBeTruthy()
+    expect(cardListQueries.at(-1)).toEqual({
+      limit: '50',
+      offset: '0',
+      q: '表1',
+    })
+    // 一文字ごとには問い合わせない。
+    expect(
+      cardListQueries.filter((query) => query.q !== undefined),
+    ).toHaveLength(1)
+  })
+
+  test('検索の結果が届くまで、前の一覧を検索結果のように見せない', async () => {
+    const { releaseSearch } = renderScreen({ cardCount: 3, holdSearch: true })
+    await screen.findByText('3枚中 1〜3枚を表示')
+
+    fireEvent.change(screen.getByLabelText('表か裏の言葉で探す'), {
+      target: { value: '表2' },
+    })
+
+    expect(await screen.findByText('カードを読み込み中…')).toBeTruthy()
+    expect(screen.queryAllByText('表1')).toHaveLength(0)
+    expect(screen.queryByText(/「表2」を含む/)).toBeNull()
+
+    releaseSearch()
+
+    expect(await screen.findByText(/「表2」を含む 1枚中/)).toBeTruthy()
+  })
+
+  test('一致しなければそう伝え、学習リンクは残す', async () => {
+    renderScreen({ cardCount: 3, deck: { ...DEFAULT_DECK, cardCount: 3 } })
+    await screen.findByText('3枚中 1〜3枚を表示')
+
+    fireEvent.change(screen.getByLabelText('表か裏の言葉で探す'), {
+      target: { value: '存在しない語' },
+    })
+
+    expect(
+      await screen.findByText(
+        '「存在しない語」を含むカードは見つかりませんでした。',
+      ),
+    ).toBeTruthy()
+    expect(screen.queryByText(/カードはまだありません/)).toBeNull()
+    expect(screen.getByRole('link', { name: 'この単語帳を学習' })).toBeTruthy()
+  })
+
+  test('検索をやめると全件の表示へ戻る', async () => {
+    renderScreen({ cardCount: 12 })
+    await screen.findByText('12枚中 1〜12枚を表示')
+
+    fireEvent.change(screen.getByLabelText('表か裏の言葉で探す'), {
+      target: { value: '表2' },
+    })
+    await screen.findByText(/「表2」を含む 1枚中/)
+    fireEvent.click(screen.getByRole('button', { name: '検索をやめる' }))
+
+    expect(await screen.findByText('12枚中 1〜12枚を表示')).toBeTruthy()
+  })
+
+  test('検索すると2ページ目からでも1ページ目へ戻る', async () => {
+    const { cardListQueries } = renderScreen({ cardCount: 120 })
+
+    fireEvent.click(await screen.findByRole('button', { name: '次の50件' }))
+    await screen.findByText('120枚中 51〜100枚を表示')
+    fireEvent.change(screen.getByLabelText('表か裏の言葉で探す'), {
+      target: { value: '表1' },
+    })
+
+    expect(await screen.findByText(/「表1」を含む 32枚中 1〜32枚/)).toBeTruthy()
+    expect(cardListQueries.at(-1)).toMatchObject({ offset: '0', q: '表1' })
+  })
+})
+
+describe('カードの一時停止', () => {
+  test('一時停止すると印を付け、再開で戻せる', async () => {
+    const { cardPatches } = renderScreen({ cardCount: 1 })
+
+    fireEvent.click(await screen.findByRole('button', { name: '一時停止' }))
+
+    expect(await screen.findByText('一時停止中')).toBeTruthy()
+    expect(cardPatches).toEqual([
+      {
+        path: '/api/cards/019fd000-0000-7000-8000-000000000000/status',
+        body: { status: 'suspended' },
+      },
+    ])
+
+    fireEvent.click(screen.getByRole('button', { name: '再開' }))
+
+    await waitFor(() => {
+      expect(screen.queryByText('一時停止中')).toBeNull()
+    })
+    expect(cardPatches.at(-1)?.body).toEqual({ status: 'active' })
+  })
+
+  test('一時停止の印は背景に対して十分な濃さがある', async () => {
+    renderScreen({ cardCount: 1 })
+    fireEvent.click(await screen.findByRole('button', { name: '一時停止' }))
+
+    const badge = await screen.findByText('一時停止中')
+    const style = getComputedStyle(badge)
+    expect(contrastRatio(style.color, style.backgroundColor)).toBeGreaterThan(
+      4.5,
+    )
+  })
+})
+
+describe('カードの移動', () => {
+  const OTHER_DECK: DeckFixture = {
+    id: '019fd000-0000-7000-8000-000000000020',
+    name: '熟語',
+    description: null,
+    newCardLimit: 20,
+    cardCount: 0,
+  }
+
+  test('ほかの単語帳が無ければ移動を出さない', async () => {
+    renderScreen({ cardCount: 1 })
+
+    expect((await screen.findAllByText('表1')).length).toBeGreaterThan(0)
+    expect(screen.queryByText('移動')).toBeNull()
+  })
+
+  test('選んだ単語帳へ移し、その場で元に戻せる', async () => {
+    const { cardPatches } = renderScreen({
+      cardCount: 1,
+      otherDecks: [OTHER_DECK],
+    })
+
+    fireEvent.click(await screen.findByText('移動'))
+    fireEvent.change(screen.getByLabelText('移動先の単語帳'), {
+      target: { value: OTHER_DECK.id },
+    })
+    fireEvent.click(screen.getByRole('button', { name: '移す' }))
+
+    expect(
+      await screen.findByText('カードを「熟語」へ移しました。'),
+    ).toBeTruthy()
+    expect(cardPatches[0]).toEqual({
+      path: '/api/cards/019fd000-0000-7000-8000-000000000000/deck',
+      body: { deckId: OTHER_DECK.id },
+    })
+    await waitFor(() => {
+      expect(screen.queryAllByText('表1')).toHaveLength(0)
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: '元に戻す' }))
+
+    await waitFor(() => {
+      expect(screen.queryByText(/へ移しました/)).toBeNull()
+    })
+    expect(cardPatches.at(-1)?.body).toEqual({ deckId: DECK_ID })
+    expect((await screen.findAllByText('表1')).length).toBeGreaterThan(0)
   })
 })
 

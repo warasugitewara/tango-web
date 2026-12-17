@@ -420,6 +420,166 @@ describe('ContentRepository', () => {
     })
   })
 
+  describe('カードの検索', () => {
+    test('表と裏のどちらかに語を含むカードだけを返し、総数も揃える', async () => {
+      const owner = await insertGuestPrincipal()
+      const deck = await repository.createDeck(owner, { name: '英単語' }, now)
+      await repository.createCards(
+        owner,
+        deck.id,
+        [
+          { front: 'Apple', back: 'りんご' },
+          { front: 'banana', back: 'バナナ' },
+          { front: 'grape', back: 'ぶどう（apple ではない）' },
+        ],
+        now,
+      )
+
+      const found = await repository.listCards(owner, deck.id, 10, 0, {
+        query: 'apple',
+      })
+      expect(found.map((card) => card.front)).toEqual(['Apple', 'grape'])
+      expect(
+        await repository.countCards(owner, deck.id, { query: 'apple' }),
+      ).toBe(2)
+      expect(
+        await repository.countCards(owner, deck.id, { query: 'バナナ' }),
+      ).toBe(1)
+    })
+
+    test('% と _ は文字そのものとして探す', async () => {
+      const owner = await insertGuestPrincipal()
+      const deck = await repository.createDeck(owner, { name: '記号' }, now)
+      await repository.createCards(
+        owner,
+        deck.id,
+        [
+          { front: '100%', back: 'ぜんぶ' },
+          { front: '1000', back: 'せん' },
+          { front: 'a_b', back: '下線' },
+          { front: 'axb', back: '文字' },
+        ],
+        now,
+      )
+
+      const percent = await repository.listCards(owner, deck.id, 10, 0, {
+        query: '0%',
+      })
+      expect(percent.map((card) => card.front)).toEqual(['100%'])
+      const underscore = await repository.listCards(owner, deck.id, 10, 0, {
+        query: 'a_b',
+      })
+      expect(underscore.map((card) => card.front)).toEqual(['a_b'])
+    })
+  })
+
+  describe('カードの移動', () => {
+    test('自分の別のデッキへ移す', async () => {
+      const owner = await insertGuestPrincipal()
+      const from = await repository.createDeck(owner, { name: '元' }, now)
+      const to = await repository.createDeck(owner, { name: '先' }, now)
+      const card = await repository.createCard(
+        owner,
+        from.id,
+        { front: '表', back: '裏' },
+        now,
+      )
+      if (card === null) {
+        throw new Error('カードを作れませんでした。')
+      }
+
+      const moved = await repository.moveCard(owner, card.id, to.id, now)
+
+      expect(moved?.deckId).toBe(to.id)
+      expect(await repository.countCards(owner, from.id)).toBe(0)
+      expect(await repository.countCards(owner, to.id)).toBe(1)
+    })
+
+    test('他人のデッキや削除済みのデッキへは移せない', async () => {
+      const owner = await insertGuestPrincipal()
+      const other = await insertGuestPrincipal()
+      const from = await repository.createDeck(owner, { name: '元' }, now)
+      const trashed = await repository.createDeck(owner, { name: '削除' }, now)
+      const foreign = await repository.createDeck(other, { name: '他人' }, now)
+      await repository.trashDeck(owner, trashed.id, now)
+      const card = await repository.createCard(
+        owner,
+        from.id,
+        { front: '表', back: '裏' },
+        now,
+      )
+      if (card === null) {
+        throw new Error('カードを作れませんでした。')
+      }
+
+      expect(
+        await repository.moveCard(owner, card.id, foreign.id, now),
+      ).toBeNull()
+      expect(
+        await repository.moveCard(owner, card.id, trashed.id, now),
+      ).toBeNull()
+      // 他人は自分のデッキへ引き込めない。
+      expect(
+        await repository.moveCard(other, card.id, foreign.id, now),
+      ).toBeNull()
+      expect(await repository.countCards(owner, from.id)).toBe(1)
+    })
+  })
+
+  describe('カードの一時停止', () => {
+    test('止めたカードは状態つきで一覧に残り、再開で戻る', async () => {
+      const owner = await insertGuestPrincipal()
+      const deck = await repository.createDeck(owner, { name: '英単語' }, now)
+      const card = await repository.createCard(
+        owner,
+        deck.id,
+        { front: '表', back: '裏' },
+        now,
+      )
+      if (card === null) {
+        throw new Error('カードを作れませんでした。')
+      }
+      expect(card.status).toBe('active')
+
+      const suspended = await repository.setCardStatus(
+        owner,
+        card.id,
+        'suspended',
+        now,
+      )
+      expect(suspended?.status).toBe('suspended')
+      const [listed] = await repository.listCards(owner, deck.id, 10, 0)
+      expect(listed?.status).toBe('suspended')
+
+      const resumed = await repository.setCardStatus(
+        owner,
+        card.id,
+        'active',
+        now,
+      )
+      expect(resumed?.status).toBe('active')
+    })
+
+    test('他人のカードは止められない', async () => {
+      const owner = await insertGuestPrincipal()
+      const other = await insertGuestPrincipal()
+      const deck = await repository.createDeck(owner, { name: '英単語' }, now)
+      const card = await repository.createCard(
+        owner,
+        deck.id,
+        { front: '表', back: '裏' },
+        now,
+      )
+      if (card === null) {
+        throw new Error('カードを作れませんでした。')
+      }
+
+      expect(
+        await repository.setCardStatus(other, card.id, 'suspended', now),
+      ).toBeNull()
+    })
+  })
+
   describe('ゴミ箱', () => {
     /** 保持期限。これより古い削除済みは一覧に出さない。 */
     const RETENTION_MS = 30 * 24 * 60 * 60 * 1000

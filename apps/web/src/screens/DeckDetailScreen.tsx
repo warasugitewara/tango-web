@@ -10,6 +10,7 @@ import { apiClient, type CardRecord, type DeckSummary } from '../api/client'
 import { invalidateContent, queryKeys } from '../api/query-keys'
 import { CardMarkdown } from '../components/CardMarkdown'
 import { UndoNoticeSlot } from '../components/UndoNotice'
+import { useDebouncedValue } from '../hooks/useDebouncedValue'
 import { useUndoNotice } from '../hooks/useUndoNotice'
 import { downloadJson, toSafeFileName } from '../lib/download'
 import { isSubmitShortcut } from '../lib/keyboard'
@@ -25,6 +26,12 @@ const CARD_TEXT_MAX = 20_000
 
 /** 取り込み内容の上限。共有契約の `importRequestSchema` と揃える。 */
 const IMPORT_PAYLOAD_MAX = 1_000_000
+
+/** 検索語の上限。共有契約の `MAX_CARD_SEARCH_LENGTH` と揃える。 */
+const CARD_SEARCH_MAX = 100
+
+/** 打ち終えてから検索するまでの待ち時間。 */
+const SEARCH_DELAY_MS = 300
 
 type ImportFormat = 'json' | 'csv'
 
@@ -246,6 +253,73 @@ function EditCardForm(props: { card: CardRecord }) {
             {update.error.message}
           </p>
         ) : null}
+      </form>
+    </details>
+  )
+}
+
+function MoveCardForm(props: {
+  card: CardRecord
+  targets: readonly DeckSummary[]
+  disabled: boolean
+  onMove(targetDeckId: string): void
+}) {
+  const { card, targets, disabled, onMove } = props
+  const disclosure = useRef<HTMLDetailsElement>(null)
+  const [targetDeckId, setTargetDeckId] = useState(targets[0]?.id ?? '')
+  const close = () => {
+    if (disclosure.current !== null) {
+      disclosure.current.open = false
+      disclosure.current.querySelector('summary')?.focus()
+    }
+  }
+  // 一覧の更新で移動先の候補が消えたら、残っている先頭へ寄せる。
+  const selected = targets.some((deck) => deck.id === targetDeckId)
+    ? targetDeckId
+    : (targets[0]?.id ?? '')
+
+  return (
+    <details
+      className="card-edit"
+      ref={disclosure}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape') {
+          event.preventDefault()
+          close()
+        }
+      }}
+    >
+      <summary>移動</summary>
+      <form
+        onSubmit={(event) => {
+          event.preventDefault()
+          if (selected !== '' && selected !== card.deckId) {
+            close()
+            onMove(selected)
+          }
+        }}
+      >
+        <label>
+          移動先の単語帳
+          <select
+            value={selected}
+            onChange={(event) => setTargetDeckId(event.target.value)}
+          >
+            {targets.map((deck) => (
+              <option key={deck.id} value={deck.id}>
+                {deck.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <div className="form-actions">
+          <button type="submit" disabled={disabled || selected === ''}>
+            移す
+          </button>
+          <button type="button" className="quiet-button" onClick={close}>
+            閉じる
+          </button>
+        </div>
       </form>
     </details>
   )
@@ -473,14 +547,33 @@ export function DeckDetailScreen() {
   const undo = useUndoNotice()
   const listHeading = useRef<HTMLHeadingElement>(null)
   const [offset, setOffset] = useState(0)
+  const [searchInput, setSearchInput] = useState('')
+  const search = useDebouncedValue(searchInput.trim(), SEARCH_DELAY_MS)
+  const searching = search !== ''
+
+  // 検索語が変わったら1ページ目から見せる。
+  // 前の検索の途中のページに残ると、一致した先頭のカードが見えない。
+  const [searchedFor, setSearchedFor] = useState(search)
+  if (searchedFor !== search) {
+    setSearchedFor(search)
+    setOffset(0)
+  }
 
   const cards = useQuery({
-    queryKey: queryKeys.cardPage(resolvedDeckId, offset),
+    queryKey: queryKeys.cardPage(resolvedDeckId, offset, search),
     queryFn: () =>
-      apiClient.listCards(resolvedDeckId, { limit: PAGE_SIZE, offset }),
+      apiClient.listCards(resolvedDeckId, {
+        limit: PAGE_SIZE,
+        offset,
+        query: search,
+      }),
     enabled: deckId !== undefined,
     // ページを送るあいだ前のページを残し、一覧が一瞬消えて跳ねるのを防ぐ。
-    placeholderData: keepPreviousData,
+    // 検索語が変わったときは残さない。前の語の一覧が新しい語の結果に見えてしまう。
+    placeholderData: (previous, previousQuery) =>
+      previousQuery?.queryKey[3] === search
+        ? keepPreviousData(previous)
+        : undefined,
   })
   const total = cards.data?.total ?? 0
   const shown = cards.data?.cards.length ?? 0
@@ -501,6 +594,8 @@ export function DeckDetailScreen() {
     enabled: deckId !== undefined,
   })
   const deck = decks.data?.find((candidate) => candidate.id === resolvedDeckId)
+  const moveTargets =
+    decks.data?.filter((candidate) => candidate.id !== resolvedDeckId) ?? []
   const remove = useMutation({
     mutationFn: (cardId: string) => apiClient.deleteCard(cardId),
     // ゴミ箱から戻せるので確認は挟まない。押した直後に元に戻す手段を出す。
@@ -512,6 +607,41 @@ export function DeckDetailScreen() {
       await invalidateContent(queryClient, resolvedDeckId)
     },
   })
+
+  const move = useMutation({
+    mutationFn: (input: { cardId: string; targetDeckId: string }) =>
+      apiClient.moveCard(input.cardId, input.targetDeckId),
+    onSuccess: async (_card, input) => {
+      const targetName =
+        moveTargets.find((candidate) => candidate.id === input.targetDeckId)
+          ?.name ?? '別の単語帳'
+      const refresh = async () => {
+        await Promise.all([
+          invalidateContent(queryClient, resolvedDeckId),
+          queryClient.invalidateQueries({
+            queryKey: queryKeys.cards(input.targetDeckId),
+          }),
+        ])
+      }
+      undo.show(`カードを「${targetName}」へ移しました。`, async () => {
+        await apiClient.moveCard(input.cardId, resolvedDeckId)
+        await refresh()
+      })
+      await refresh()
+    },
+  })
+  const setStatus = useMutation({
+    mutationFn: (card: CardRecord) =>
+      apiClient.setCardStatus(
+        card.id,
+        card.status === 'suspended' ? 'active' : 'suspended',
+      ),
+    // 状態の切り替えはもう一度押せば戻るので、取り消しの知らせは出さない。
+    onSuccess: async () => {
+      await invalidateContent(queryClient, resolvedDeckId)
+    },
+  })
+  const cardActionError = remove.error ?? move.error ?? setStatus.error
 
   const goToPage = (nextOffset: number) => {
     setOffset(nextOffset)
@@ -550,7 +680,11 @@ export function DeckDetailScreen() {
           <h1>{deck === undefined ? 'カード' : deck.name}</h1>
         </div>
         {/* 空のデッキで学習へ進んでも「完了です」としか出ない。 */}
-        {cards.data !== undefined && total === 0 ? null : (
+        {(
+          searching
+            ? deck?.cardCount === 0
+            : cards.data !== undefined && total === 0
+        ) ? null : (
           <Link className="study-link" to={`/study?deckId=${deckId}`}>
             この単語帳を学習
           </Link>
@@ -573,37 +707,75 @@ export function DeckDetailScreen() {
         error={undo.error}
         onDismiss={undo.dismiss}
       />
-      {remove.isError ? (
+      {cardActionError === null ? null : (
         <p className="form-error" role="alert">
-          {remove.error.message}
+          {cardActionError.message}
         </p>
-      ) : null}
+      )}
 
       <section className="card-list" aria-labelledby="card-list-heading">
         <h2 id="card-list-heading" ref={listHeading} className="list-heading">
           カード一覧
         </h2>
+        <search className="card-search">
+          <label htmlFor="card-search-input">表か裏の言葉で探す</label>
+          <div className="card-search-row">
+            <input
+              id="card-search-input"
+              type="search"
+              value={searchInput}
+              maxLength={CARD_SEARCH_MAX}
+              autoComplete="off"
+              onChange={(event) => setSearchInput(event.target.value)}
+            />
+            {searchInput === '' ? null : (
+              <button
+                type="button"
+                className="quiet-button"
+                onClick={() => setSearchInput('')}
+              >
+                検索をやめる
+              </button>
+            )}
+          </div>
+        </search>
         {cards.isPending ? <p>カードを読み込み中…</p> : null}
         {cards.isError ? (
           <p className="error-panel" role="alert">
             {cards.error.message}
           </p>
         ) : null}
-        {cards.data !== undefined && total === 0 ? (
+        {searching && cards.data !== undefined && total === 0 ? (
+          <p className="empty-state">
+            「{search}」を含むカードは見つかりませんでした。
+          </p>
+        ) : null}
+        {!searching && cards.data !== undefined && total === 0 ? (
           <p className="empty-state">
             カードはまだありません。上の「カードを追加」から1枚ずつ入れるか、
             JSON / CSVでまとめて取り込めます。
           </p>
         ) : null}
         {cards.data === undefined || total === 0 ? null : (
-          <p className="card-range">
+          <p className="card-range" aria-live="polite">
+            {searching ? `「${search}」を含む ` : ''}
             {total}枚中 {offset + 1}〜{offset + shown}枚を表示
           </p>
         )}
         {cards.data?.cards.map((card, index) => (
-          <article className="content-card" key={card.id}>
+          <article
+            className={
+              card.status === 'suspended'
+                ? 'content-card is-suspended'
+                : 'content-card'
+            }
+            key={card.id}
+          >
             <span className="card-number">
               {String(offset + index + 1).padStart(2, '0')}
+              {card.status === 'suspended' ? (
+                <span className="card-status">一時停止中</span>
+              ) : null}
             </span>
             <div className="card-face">
               <span>表</span>
@@ -615,6 +787,25 @@ export function DeckDetailScreen() {
             </div>
             <div className="card-controls">
               <EditCardForm card={card} key={card.updatedAt} />
+              {moveTargets.length === 0 ? null : (
+                <MoveCardForm
+                  card={card}
+                  targets={moveTargets}
+                  disabled={move.isPending}
+                  onMove={(targetDeckId) =>
+                    move.mutate({ cardId: card.id, targetDeckId })
+                  }
+                />
+              )}
+              <button
+                className="text-button"
+                type="button"
+                disabled={setStatus.isPending}
+                title="一時停止中のカードは学習に出ません。"
+                onClick={() => setStatus.mutate(card)}
+              >
+                {card.status === 'suspended' ? '再開' : '一時停止'}
+              </button>
               <button
                 className="danger-button"
                 type="button"

@@ -4,10 +4,13 @@ import type { CardRecord, ContentRepository } from '@tango/db'
 import {
   AppError,
   cardContentSchema,
+  cardMoveSchema,
+  cardStatusUpdateSchema,
   deckCreateSchema,
   deckUpdateSchema,
   formatJst,
   importRequestSchema,
+  MAX_CARD_SEARCH_LENGTH,
 } from '@tango/shared'
 import { Hono } from 'hono'
 import { z } from 'zod'
@@ -30,6 +33,8 @@ const cardListQuerySchema = z
   .object({
     limit: z.coerce.number().int().min(1).max(100).default(50),
     offset: z.coerce.number().int().min(0).default(0),
+    /** 表と裏の部分一致。空白だけなら絞り込まない。 */
+    q: z.string().trim().max(MAX_CARD_SEARCH_LENGTH).optional(),
   })
   .strict()
 
@@ -151,6 +156,7 @@ export function createContentRoutes(options: {
         const { actor } = requireServiceContext(context)
         const query = context.req.valid('query')
         const deckId = context.req.valid('param').deckId
+        const filter = query.q === undefined ? {} : { query: query.q }
         // 総数を併せて返す。画面はこれだけでページ送りの有無を判断できる。
         const [cards, total] = await Promise.all([
           repository.listCards(
@@ -158,8 +164,9 @@ export function createContentRoutes(options: {
             deckId,
             query.limit,
             query.offset,
+            filter,
           ),
-          repository.countCards(actor.principalId, deckId),
+          repository.countCards(actor.principalId, deckId, filter),
         ])
         return context.json({
           cards: cards.map(toCardView),
@@ -249,6 +256,43 @@ export function createContentRoutes(options: {
           serviceContext.actor.principalId,
           context.req.valid('param').cardId,
           context.req.valid('json'),
+          toDate(serviceContext.now),
+        )
+        if (card === null) {
+          throw new AppError('NOT_FOUND')
+        }
+        return context.json({ card: toCardView(card) })
+      },
+    )
+    .patch(
+      '/cards/:cardId/deck',
+      zValidator('param', cardIdParamsSchema, validationFailure),
+      zValidator('json', cardMoveSchema, validationFailure),
+      async (context) => {
+        const serviceContext = requireServiceContext(context)
+        // 移動先も自分の使えるデッキに限る。どちらかが違えば同じ404にする。
+        const card = await repository.moveCard(
+          serviceContext.actor.principalId,
+          context.req.valid('param').cardId,
+          context.req.valid('json').deckId,
+          toDate(serviceContext.now),
+        )
+        if (card === null) {
+          throw new AppError('NOT_FOUND')
+        }
+        return context.json({ card: toCardView(card) })
+      },
+    )
+    .patch(
+      '/cards/:cardId/status',
+      zValidator('param', cardIdParamsSchema, validationFailure),
+      zValidator('json', cardStatusUpdateSchema, validationFailure),
+      async (context) => {
+        const serviceContext = requireServiceContext(context)
+        const card = await repository.setCardStatus(
+          serviceContext.actor.principalId,
+          context.req.valid('param').cardId,
+          context.req.valid('json').status,
           toDate(serviceContext.now),
         )
         if (card === null) {

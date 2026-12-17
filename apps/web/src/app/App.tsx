@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { lazy, Suspense } from 'react'
 import { BrowserRouter, Route, Routes } from 'react-router'
 import { ErrorBoundary } from '../components/ErrorBoundary'
+import { OfflineNotice } from '../components/OfflineNotice'
 import { DeckListScreen } from '../screens/DeckListScreen'
 
 /*
@@ -53,6 +54,7 @@ export function App() {
   return (
     <ErrorBoundary>
       <QueryClientProvider client={queryClient}>
+        <OfflineNotice />
         <BrowserRouter>
           <Suspense fallback={<main className="shell">読み込み中…</main>}>
             <Routes>

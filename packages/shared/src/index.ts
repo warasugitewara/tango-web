@@ -1,18 +1,25 @@
 export {
-  ACCOUNT_DELETE_CONFIRMATION,
   type AccountDeleteInput,
   accountDeleteSchema,
 } from './contracts/account'
+export { ACCOUNT_DELETE_CONFIRMATION } from './contracts/account-confirmation'
 export type { Actor, ServiceContext } from './contracts/actor'
 export {
+  CARD_STATUS_VALUES,
   type CardContentInput,
+  type CardMoveInput,
+  type CardStatusUpdateInput,
+  type CardStatusValue,
   cardContentSchema,
+  cardMoveSchema,
+  cardStatusUpdateSchema,
   type DeckCreateInput,
   type DeckUpdateInput,
   deckCreateSchema,
   deckUpdateSchema,
   type ImportRequest,
   importRequestSchema,
+  MAX_CARD_SEARCH_LENGTH,
 } from './contracts/content'
 export {
   type FsrsState,

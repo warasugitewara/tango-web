@@ -656,6 +656,67 @@ textarea {
   font-weight: 700;
 }
 
+.text-button {
+  padding: 0;
+  color: var(--accent-strong);
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  font-weight: 700;
+}
+
+.text-button:disabled,
+.danger-button:disabled {
+  color: var(--disabled);
+  cursor: not-allowed;
+}
+
+/* 一時停止中は学習に出ないことが一目で分かるよう、面を沈める。 */
+.content-card.is-suspended {
+  background: var(--surface-sunk);
+  border-style: dashed;
+  border-color: var(--line-strong);
+}
+
+.content-card.is-suspended .card-face {
+  color: var(--text-secondary);
+}
+
+.card-status {
+  display: block;
+  width: max-content;
+  margin-top: 6px;
+  padding: 2px 6px;
+  color: var(--warn-ink);
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-line);
+  border-radius: var(--radius-control);
+  font-size: 0.72rem;
+  line-height: 1.4;
+}
+
+.card-search {
+  display: grid;
+  gap: 7px;
+  font-weight: 700;
+}
+
+.card-search-row {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+
+.card-search input {
+  flex: 1;
+  min-width: 0;
+  padding: 10px 12px;
+  color: var(--ink);
+  background: var(--field);
+  border: 1px solid var(--line-field);
+  border-radius: var(--radius-control);
+}
+
 .study-shell {
   width: min(860px, calc(100% - 32px));
   min-height: 100vh;
@@ -851,6 +912,27 @@ textarea {
 
 /* ---- 知らせと取り消し ---- */
 
+/* オフラインの知らせ。スクロールしても見えるよう、画面の上に貼り付ける。 */
+.offline-slot {
+  position: sticky;
+  z-index: 20;
+  top: 0;
+}
+
+.offline-slot:empty {
+  display: none;
+}
+
+.offline-notice {
+  margin: 0;
+  padding: 8px 16px;
+  color: var(--warn-ink);
+  background: var(--warn-bg);
+  border-bottom: 1px solid var(--warn-line);
+  font-size: 0.9rem;
+  text-align: center;
+}
+
 .notice-slot:empty,
 .status-line:empty {
   display: none;
@@ -943,6 +1025,11 @@ textarea {
   border: 1px solid var(--line-strong);
   border-radius: var(--radius-control);
   cursor: pointer;
+}
+
+.card-search .quiet-button {
+  flex: none;
+  font-weight: 400;
 }
 
 .card-edit .quiet-button {
@@ -1110,6 +1197,15 @@ textarea {
   .deck-settings-form,
   .content-card {
     grid-template-columns: 1fr;
+  }
+
+  .card-controls {
+    flex-wrap: wrap;
+  }
+
+  .card-status {
+    display: inline-block;
+    margin: 0 0 0 8px;
   }
 
   .study-header {

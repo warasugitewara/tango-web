@@ -1,5 +1,6 @@
 import type {
   CardContentInput,
+  CardStatusValue,
   DeckCreateInput,
   DeckUpdateInput,
   ImportRequest,
@@ -38,6 +39,8 @@ export type CardRecord = {
   front: string
   back: string
   contentHash: string
+  /** suspended は一時停止中。出題と残り枚数から外れる。 */
+  status: CardStatusValue
   createdAt: string
   updatedAt: string
 }
@@ -68,6 +71,8 @@ export type StudyDashboard = {
   }
   activity: readonly ActivityDay[]
   nextDueAt: string | null
+  /** 1枚にかかる時間の目安（ミリ秒）。評価が少ないうちは null。 */
+  typicalReviewMs: number | null
 }
 
 /** アカウント統合の比較に出す、片方ぶんの規模。 */
@@ -303,6 +308,13 @@ function parseDashboard(value: unknown): StudyDashboard {
     },
     activity: value.activity.map(parseActivityDay),
     nextDueAt,
+    // 目安を返さない古いサーバーでは出さない。
+    typicalReviewMs:
+      typeof value.typicalReviewMs === 'number' &&
+      Number.isFinite(value.typicalReviewMs) &&
+      value.typicalReviewMs > 0
+        ? value.typicalReviewMs
+        : null,
   }
 }
 
@@ -369,6 +381,8 @@ function parseCard(value: unknown): CardRecord {
     front: requiredString(value, 'front'),
     back: requiredString(value, 'back'),
     contentHash: requiredString(value, 'contentHash'),
+    // 状態を返さない古いサーバーでは、すべて出題中として扱う。
+    status: value.status === 'suspended' ? 'suspended' : 'active',
     createdAt: requiredString(value, 'createdAt'),
     updatedAt: requiredString(value, 'updatedAt'),
   }
@@ -457,8 +471,40 @@ const CSRF_HEADER = 'X-Tango-CSRF'
 /** 取得済みのトークン。タブの生存中は使い回す。 */
 let csrfToken: string | null = null
 
+/** 送れなかった（応答が無かった）とき。届いたかどうかは分からない。 */
+const NETWORK_ERROR_MESSAGE =
+  'サーバーに接続できませんでした。通信環境を確かめて、もう一度お試しください。'
+
+/** サーバー（または手前の中継）が JSON でないエラーを返したとき。 */
+const SERVER_UNAVAILABLE_MESSAGE =
+  'サーバーが一時的に応答していません。少し時間をおいて、もう一度お試しください。'
+
+/**
+ * fetch そのものの失敗（オフライン、DNS、接続断）を日本語のエラーへ置き換える。
+ * ブラウザの `Failed to fetch` などをそのまま画面に出さないため。
+ */
+async function fetchOrThrow(
+  path: string,
+  init: RequestInit,
+): Promise<Response> {
+  try {
+    return await fetch(path, init)
+  } catch {
+    throw new ApiClientError('NETWORK_ERROR', NETWORK_ERROR_MESSAGE)
+  }
+}
+
+/** 本文を JSON として読む。読めなければ `undefined`。 */
+async function readJson(response: Response): Promise<unknown> {
+  try {
+    return await response.json()
+  } catch {
+    return undefined
+  }
+}
+
 async function fetchCsrfToken(): Promise<string> {
-  const response = await fetch('/api/security/csrf', {
+  const response = await fetchOrThrow('/api/security/csrf', {
     credentials: 'same-origin',
   })
 
@@ -469,7 +515,7 @@ async function fetchCsrfToken(): Promise<string> {
     )
   }
 
-  const body: unknown = await response.json()
+  const body: unknown = await readJson(response)
 
   if (!isRecord(body) || typeof body.csrfToken !== 'string') {
     throw new ApiClientError(
@@ -492,7 +538,7 @@ async function send(
   init: RequestInit | undefined,
   token: string | null,
 ): Promise<Response> {
-  return fetch(path, {
+  return fetchOrThrow(path, {
     ...init,
     credentials: 'same-origin',
     headers: {
@@ -506,7 +552,10 @@ async function send(
 }
 
 async function toResult(response: Response): Promise<unknown> {
-  const body: unknown = response.status === 204 ? null : await response.json()
+  if (response.status === 204) {
+    return null
+  }
+  const body = await readJson(response)
   if (!response.ok) {
     if (isRecord(body) && isRecord(body.error)) {
       const code = body.error.code
@@ -515,7 +564,17 @@ async function toResult(response: Response): Promise<unknown> {
         throw new ApiClientError(code, message)
       }
     }
+    // 自宅サーバーが止まると、手前の中継が HTML のエラーページを返す。
+    if (response.status >= 500) {
+      throw new ApiClientError('SERVER_UNAVAILABLE', SERVER_UNAVAILABLE_MESSAGE)
+    }
     throw new ApiClientError('INTERNAL_ERROR', '通信に失敗しました。')
+  }
+  if (body === undefined) {
+    throw new ApiClientError(
+      'INVALID_RESPONSE',
+      'サーバー応答を解釈できません。',
+    )
   }
   return body
 }
@@ -733,12 +792,16 @@ export const apiClient = {
   },
   async listCards(
     deckId: string,
-    page: { limit: number; offset: number },
+    page: { limit: number; offset: number; query?: string },
   ): Promise<CardPage> {
     const query = new URLSearchParams({
       limit: String(page.limit),
       offset: String(page.offset),
     })
+    const search = page.query?.trim() ?? ''
+    if (search !== '') {
+      query.set('q', search)
+    }
     const body = await request(`/api/decks/${deckId}/cards?${query.toString()}`)
     if (
       !isRecord(body) ||
@@ -772,6 +835,32 @@ export const apiClient = {
     })
     if (!isRecord(body)) {
       throw new ApiClientError('INVALID_RESPONSE', 'カードを更新できません。')
+    }
+    return parseCard(body.card)
+  },
+  async moveCard(cardId: string, deckId: string): Promise<CardRecord> {
+    const body = await request(`/api/cards/${cardId}/deck`, {
+      method: 'PATCH',
+      body: JSON.stringify({ deckId }),
+    })
+    if (!isRecord(body)) {
+      throw new ApiClientError('INVALID_RESPONSE', 'カードを移せません。')
+    }
+    return parseCard(body.card)
+  },
+  async setCardStatus(
+    cardId: string,
+    status: CardStatusValue,
+  ): Promise<CardRecord> {
+    const body = await request(`/api/cards/${cardId}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
+    })
+    if (!isRecord(body)) {
+      throw new ApiClientError(
+        'INVALID_RESPONSE',
+        'カードの状態を変えられません。',
+      )
     }
     return parseCard(body.card)
   },
